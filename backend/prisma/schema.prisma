@@ -1,0 +1,236 @@
+// Modelo de datos de Capacity
+//
+// Idea central: una Compania define Puestos (Position). Cada Puesto requiere
+// un conjunto de Competencias con un nivel objetivo (PositionCompetency).
+// Cada Empleado tiene un nivel actual por Competencia (EmployeeCompetency).
+// El motor de recomendacion (ver src/services/recommendationEngine.ts) calcula
+// la brecha (gap) entre el nivel actual del empleado y el nivel requerido por
+// su Puesto actual y por el siguiente Puesto en su Plan de Carrera, y a partir
+// de esa brecha sugiere Cursos (Udemy, Coursera, edX, diplomados, etc.) y
+// Tareas que desarrollan esas competencias.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Company {
+  id          String   @id @default(cuid())
+  name        String
+  industry    String?
+  sizeLabel   String? // ej. "1-10", "11-50", "51-200"
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  competencies Competency[]
+  positions    Position[]
+  careerPlans  CareerPlan[]
+  employees    Employee[]
+  tasks        Task[]
+}
+
+// Competencia o habilidad (tecnica o blanda) que puede requerirse en un
+// puesto, desarrollarse mediante un curso o ejercitarse mediante una tarea.
+model Competency {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  category    String? // "Tecnica" | "Blanda" | "Liderazgo" | "Negocio" ...
+  createdAt   DateTime @default(now())
+
+  positionRequirements PositionCompetency[]
+  employeeLevels       EmployeeCompetency[]
+  courseLinks          CourseCompetency[]
+  tasks                Task[]
+
+  @@index([companyId])
+}
+
+model Position {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  title       String
+  department  String?
+  level       String? // "Junior" | "Semi Senior" | "Senior" | "Lead" | "Gerencial"
+  description String?
+  createdAt   DateTime @default(now())
+
+  requiredCompetencies PositionCompetency[]
+  employees            Employee[]
+  careerPlanSteps      CareerPlanStep[]
+
+  @@index([companyId])
+}
+
+// Nivel requerido (0-5) de una competencia para desempenarse con exito en un puesto.
+model PositionCompetency {
+  id             String     @id @default(cuid())
+  positionId     String
+  position       Position   @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  competencyId   String
+  competency     Competency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  requiredLevel  Int // 0-5
+  importance     Int      @default(3) // 1 (deseable) - 5 (critico)
+
+  @@unique([positionId, competencyId])
+  @@index([competencyId])
+}
+
+// Plan de carrera: una secuencia ordenada de puestos que representa la
+// progresion profesional propuesta dentro de la compania.
+model CareerPlan {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+
+  steps     CareerPlanStep[]
+  employees Employee[]
+
+  @@index([companyId])
+}
+
+model CareerPlanStep {
+  id           String     @id @default(cuid())
+  careerPlanId String
+  careerPlan   CareerPlan @relation(fields: [careerPlanId], references: [id], onDelete: Cascade)
+  positionId   String
+  position     Position   @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  order        Int // 0 = puesto inicial del plan, 1 = siguiente escalon, etc.
+
+  @@unique([careerPlanId, order])
+  @@index([positionId])
+}
+
+model Employee {
+  id           String      @id @default(cuid())
+  companyId    String
+  company      Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name         String
+  email        String      @unique
+  positionId   String?
+  position     Position?   @relation(fields: [positionId], references: [id])
+  careerPlanId String?
+  careerPlan   CareerPlan? @relation(fields: [careerPlanId], references: [id])
+  hireDate     DateTime?
+  createdAt    DateTime    @default(now())
+
+  competencyLevels    EmployeeCompetency[]
+  courseAssignments   EmployeeCourseAssignment[]
+  taskAssignments     EmployeeTaskAssignment[]
+
+  @@index([companyId])
+  @@index([positionId])
+}
+
+// Nivel actual (0-5) que un empleado tiene en una competencia, segun la
+// ultima evaluacion.
+model EmployeeCompetency {
+  id           String     @id @default(cuid())
+  employeeId   String
+  employee     Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  competencyId String
+  competency   Competency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  currentLevel Int // 0-5
+  assessedAt   DateTime   @default(now())
+
+  @@unique([employeeId, competencyId])
+  @@index([competencyId])
+}
+
+// Catalogo de cursos externos (Udemy, Coursera, edX) o programas internos
+// (diplomados). No pertenece a una sola compania: es un catalogo compartido,
+// aunque se puede filtrar por companyId para cursos/diplomados internos.
+model Course {
+  id            String   @id @default(cuid())
+  title         String
+  provider      String // "UDEMY" | "COURSERA" | "EDX" | "DIPLOMADO" | "INTERNO" | "OTRO"
+  url           String?
+  description   String?
+  level         String? // "Basico" | "Intermedio" | "Avanzado"
+  durationHours Float?
+  costUsd       Float?
+  language      String? // "es" | "en" | ...
+  createdAt     DateTime @default(now())
+
+  competencyLinks    CourseCompetency[]
+  employeeAssignments EmployeeCourseAssignment[]
+}
+
+// Cuanto desarrolla un curso una competencia dada (cuantos niveles otorga,
+// tipicamente 1-3) al completarse.
+model CourseCompetency {
+  id           String     @id @default(cuid())
+  courseId     String
+  course       Course     @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  competencyId String
+  competency   Competency @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  developsLevel Int      @default(1) // niveles que aporta al completarlo (1-3)
+
+  @@unique([courseId, competencyId])
+  @@index([competencyId])
+}
+
+// Tarea practica (no un curso) que ayuda a desarrollar una competencia,
+// por ejemplo "Liderar la retro semanal del equipo" para Liderazgo.
+model Task {
+  id            String      @id @default(cuid())
+  companyId     String
+  company       Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  title         String
+  description   String?
+  competencyId  String?
+  competency    Competency? @relation(fields: [competencyId], references: [id])
+  estimatedHours Float?
+  createdAt     DateTime    @default(now())
+
+  employeeAssignments EmployeeTaskAssignment[]
+
+  @@index([companyId])
+  @@index([competencyId])
+}
+
+// Curso recomendado/asignado a un empleado especifico, con la razon generada
+// por el motor de recomendacion (y opcionalmente enriquecida por IA).
+model EmployeeCourseAssignment {
+  id               String   @id @default(cuid())
+  employeeId       String
+  employee         Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  courseId         String
+  course           Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  status           String   @default("RECOMENDADO") // "RECOMENDADO" | "EN_PROGRESO" | "COMPLETADO" | "DESCARTADO"
+  priorityScore    Float    @default(0)
+  reason           String?
+  source           String   @default("MOTOR") // "MOTOR" | "MANUAL" | "IA"
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([employeeId, courseId])
+  @@index([employeeId])
+}
+
+model EmployeeTaskAssignment {
+  id            String   @id @default(cuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  taskId        String
+  task          Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  status        String   @default("RECOMENDADO") // "RECOMENDADO" | "EN_PROGRESO" | "COMPLETADO" | "DESCARTADO"
+  priorityScore Float    @default(0)
+  reason        String?
+  source        String   @default("MOTOR")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([employeeId, taskId])
+  @@index([employeeId])
+}
